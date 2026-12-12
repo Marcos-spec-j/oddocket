@@ -1,0 +1,47 @@
+name: Renderizar short
+on:
+  workflow_dispatch:
+    inputs:
+      nombre:
+        description: "Nombre del short (sin .zip). Debe existir NOMBRE.zip en el repositorio"
+        required: true
+      calidad:
+        description: "Supermuestreo: 2 = máxima calidad, 1.5 = más rápido"
+        default: "2"
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencias
+        run: |
+          sudo apt-get update -y && sudo apt-get install -y ffmpeg g++ unzip
+          pip install numpy opencv-python-headless pillow
+      - name: Preparar carpeta de trabajo
+        run: |
+          mkdir work
+          unzip -q motor.zip -d work
+          unzip -qo "${{ inputs.nombre }}.zip" -d work
+          ls work
+      - name: Audio (recorte y mezcla)
+        working-directory: work
+        run: |
+          python3 prep_audio.py voz.mp3
+          DUR=$(python3 -c "import json;t=json.load(open('tiempos.json'));print(round(t['voice_end']+.14+2.0,2))")
+          python3 mezcla_audio.py cues.py "$DUR"
+      - name: Render (todos los núcleos)
+        working-directory: work
+        run: |
+          echo "Núcleos: $(nproc)"
+          time python3 odd3d.py escena.py --audio mix2.wav -o short.mp4 --ss ${{ inputs.calidad }} --jobs $(nproc)
+      - name: Verificar
+        working-directory: work
+        run: |
+          ffprobe -v error -show_entries stream=codec_name,width,height,r_frame_rate,duration -of default=nw=1 short.mp4
+          ffmpeg -hide_banner -i short.mp4 -af volumedetect -f null - 2>&1 | grep -E "mean_volume|max_volume"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.nombre }}
+          path: work/short.mp4
+          retention-days: 14
