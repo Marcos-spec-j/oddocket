@@ -1,0 +1,57 @@
+name: Renderizar short (Blender)
+on:
+  workflow_dispatch:
+    inputs:
+      nombre:
+        description: 'Nombre del zip (sin .zip). PRUEBA = demo de 3 s'
+        required: true
+        default: PRUEBA
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: true
+      matrix:
+        parte: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.11' }
+      - name: Instalar
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg libxrender1 libxi6 libxkbcommon0 libsm6 libxxf86vm1 libxfixes3 libgl1
+          pip install -q "bpy==4.5.*" numpy pillow opencv-python-headless
+      - name: Preparar
+        env: { NOMBRE: '${{ inputs.nombre }}' }
+        run: |
+          mkdir w && unzip -o -q motor.zip -d w && unzip -o -q motor_blender.zip -d w
+          if [ "$NOMBRE" = "PRUEBA" ]; then cp w/demo_b.py w/escena.py; else unzip -o -q "$NOMBRE.zip" -d w; fi
+          cd w && if [ -f voz.mp3 ]; then python prep_audio.py voz.mp3 55; fi
+      - name: Renderizar
+        run: cd w && python oddb.py escena.py --parte ${{ matrix.parte }} --partes 15 -o p$(printf %02d ${{ matrix.parte }}).mp4
+      - name: Audio
+        if: matrix.parte == 0
+        run: cd w && if [ -f voz.mp3 ]; then python mezcla_audio.py cues.py $(python -c "import oddb;print(oddb.carga('escena.py').DURACION)"); fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: parte-${{ matrix.parte }}
+          path: |
+            w/p*.mp4
+            w/mix2.wav
+  unir:
+    needs: render
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { pattern: parte-*, path: p, merge-multiple: true }
+      - name: Unir
+        env: { NOMBRE: '${{ inputs.nombre }}' }
+        run: |
+          which ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
+          cd p && ls p*.mp4 | sed "s/.*/file '&'/" > l.txt
+          if [ -f mix2.wav ]; then A="-i mix2.wav -map 0:v -map 1:a -c:a aac -b:a 192k -af apad -shortest"; else A=""; fi
+          ffmpeg -v error -f concat -safe 0 -i l.txt $A -c:v copy -movflags +faststart "../$NOMBRE.mp4"
+      - uses: actions/upload-artifact@v4
+        with: { name: video, path: '*.mp4' }
